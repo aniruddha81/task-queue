@@ -4,7 +4,9 @@ A distributed job scheduler in Go, running across AWS and Azure. It never loses 
 
 It is built on PostgreSQL with `FOR UPDATE SKIP LOCKED`, with no message broker. The [design doc](docs/design.md) explains why, and what each guarantee costs.
 
-> **Status:** complete (week 16, Oct 12, 2026). It is live at **https://tq.aniruddha81.tech** until Dec 14, 2026, when it will be destroyed before the Azure credit expires ([cost report](docs/results/cost.md)). Start with the [design doc](docs/design.md).
+> **Status:** complete (week 16, Oct 12, 2026). It is live at **https://tq.aniruddha81.tech**. Start with the [design doc](docs/design.md).
+>
+> **Since Dec 2026 it runs on AWS only.** The Azure credit ran out and the Azure half (svc-z, work-z, pg-z, Traffic Manager, Key Vault) is gone. One gateway, one database (Patroni, no replica) and etcd on pg-a plus the witness; the public name is a DNS-only Cloudflare A record to svc-a's Elastic IP. The multi-cloud results below describe how it ran before.
 >
 > Jobs are submitted, run by workers through `dispatch` with fenced leases, retried with backoff, recovered by the lease reaper when a worker dies, and dead-lettered after `max_attempts` (redrive brings them back). Cron schedules create exactly one job per tick, run by an elected, epoch-fenced leader scheduler. Everything runs over TLS behind an authenticating gateway, and the chaos test checks every guarantee while killing, pausing and partitioning the stack. A dashboard and Grafana show it live, and PostgreSQL fails over automatically (Patroni) with zero acknowledged jobs lost. It runs across AWS Mumbai and Azure Central India. The [Act 1 experiments](docs/results/act1-fragility.md) showed safety holding through every single failure, and availability needing both clouds and the link between them. Since week 12 every stateless service runs in both clouds behind Traffic Manager, and each release is deployed one VM at a time, with each gateway drained first, while an external probe that never retries checks for failed requests. Since week 13 the database runs in both clouds too: Patroni fails over automatically in either direction, with etcd on three sites so only a majority can promote, and the [go-live gate](docs/results/act2-database.md) lost no acknowledged job through crashes of either primary, a cut between the clouds, the witness lost, and both database VMs replaced under load. Since week 14 it is in production, running 24/7: [twelve faults under the probe](docs/results/act2-resilience.md), including stopping a whole cloud, all passed the checker, with failed requests confined to the first 43 s of a fault; 16 releases in a row deployed with zero failed requests.
 
@@ -159,10 +161,10 @@ git release
 
 ## Run it in the cloud
 
-AWS Mumbai and Azure Central India, joined by a WireGuard mesh. The public address is `https://tq.aniruddha81.tech`, a CNAME to Traffic Manager's `tq-aniruddha81.trafficmanager.net` (both work). Traffic Manager returns both gateways' addresses, and each gateway falls back to its twin's `auth` and `jobs` in the other cloud when its own can't be reached. The two gateways share one Let's Encrypt certificate per name, which they obtain themselves and keep in `auth`'s database. You need Terraform 1.11 or later, plus the `aws`, `az` and `gh` CLIs, all signed in, along with `jq`, `curl` and `make` (Linux, macOS or WSL).
+AWS Mumbai (plus the etcd witness in Hyderabad), joined by a WireGuard mesh. The public address is `https://tq.aniruddha81.tech`, a DNS-only A record at Cloudflare to svc-a's Elastic IP. The gateway obtains its own Let's Encrypt certificate and keeps it in `auth`'s database. You need Terraform 1.11 or later, plus the `aws` and `gh` CLIs, all signed in, along with `jq`, `curl` and `make` (Linux, macOS or WSL).
 
 ```sh
-make bootstrap   # once: state bucket, persistent stack (Traffic Manager, Key Vault, CI's OIDC roles, budget)
+make bootstrap   # once: state bucket, persistent stack (release record, CI's OIDC roles, SES, budget)
 make up          # each cloud session: VMs from the role map, mesh, firewalls
 git release      # deploy (the first release also seeds the users)
 make stop        # every night before go-live; `make start` the next day
@@ -171,7 +173,7 @@ make down        # end of a cloud phase: destroy the session, then prove nothing
 
 One step by hand: restrict the GitHub environment `cloud` to the `release` branch. The images need nothing: packages pushed from a public repository are public.
 
-The role map in [deploy/terraform/session/main.tf](deploy/terraform/session/main.tf) decides which VM runs what. Each VM's boot config holds no version and no secret. At every boot, `tq-converge` fetches the VM's certificates and settings with the VM's own identity (SSM on AWS, Key Vault on Azure), brings up the mesh, and runs the current release's [deploy/vm/deploy.sh](deploy/vm/deploy.sh).
+The role map in [deploy/terraform/session/main.tf](deploy/terraform/session/main.tf) decides which VM runs what. Each VM's boot config holds no version and no secret. At every boot, `tq-converge` fetches the VM's certificates and settings with the VM's own identity (SSM), brings up the mesh, and runs the current release's [deploy/vm/deploy.sh](deploy/vm/deploy.sh).
 
 Admin access goes over the mesh only; no SSH port is open. Put `admin_wg_public_key` (and optionally `admin_ssh_public_key`) in `deploy/terraform/session/terraform.tfvars`, then `terraform -chdir=deploy/terraform/session output -raw admin_wg_conf` gives your laptop's WireGuard config.
 

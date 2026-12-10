@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # rollout.sh <sha>: deploy release <sha> to every VM, one at a time, then smoke-test it through
-# the public name. A gateway is drained first: its Traffic Manager endpoint is disabled until
-# it is back, so its twin serves meanwhile. Throughout, an external probe (from this runner,
-# outside both clouds) sends requests through the public name and never retries; one failed
-# request fails the release. If anything fails, the same procedure redeploys the previous
-# release and the script fails. Runs in release.yml with OIDC credentials for both clouds
-# (aws and az CLIs, and Go for the probe); VMs are reached through Run Command, never SSH.
+# the public name. With one gateway there is no twin to drain to, so it is deployed in place
+# and the requests in flight then may fail. Throughout, an external probe (from this runner)
+# sends requests through the public name and never retries. If anything else fails, the same
+# procedure redeploys the previous release and the script fails. Runs in release.yml with
+# OIDC credentials (aws CLI, and Go for the probe); VMs are reached through Run Command, never SSH.
 #   rollout.sh <sha> web   only the dashboard changed (changes.sh): roll out the gateways
 #                          alone, the one role that serves it. Rollback is always full.
 set -euo pipefail
@@ -14,10 +13,7 @@ kind=${2:-full}
 . "$(dirname "$0")/vmrun.sh"
 
 param() { aws ssm get-parameter --region $region --name "/tq/release/$1" --query Parameter.Value --output text; }
-record() { # in both clouds: each VM reads `current` from its own cloud at boot
-  aws ssm put-parameter --region $region --name "/tq/release/$1" --value "$2" --type String --overwrite >/dev/null
-  az keyvault secret set --vault-name "$vault" --name "release-$1" --value "$2" -o none
-}
+record() { aws ssm put-parameter --region $region --name "/tq/release/$1" --value "$2" --type String --overwrite >/dev/null; }
 
 # converge <vm> <sha> [step]: a gateway is drained first, when a twin can serve meanwhile.
 converge() {
@@ -56,12 +52,12 @@ deploy() { # deploy <sha> [web]: data VMs, then migrations, then everything else
   done
 }
 
-smoke() { # one job per cloud must succeed through the public name, on the new version
+smoke() { # a job must succeed through the public name, on the new version
   local s=$1 pw token cloud id state
   [ "$(curl -fsS "https://$fqdn/version")" = "$s" ] || { echo "public /version is not ${s:0:7}"; return 1; }
   pw=$(aws ssm get-parameter --region $region --name /tq/ci/smoke-password --with-decryption --query Parameter.Value --output text)
   token=$(curl -fsS "https://$fqdn/v1/auth/login" -d "$(jq -nc --arg p "$pw" '{email: "smoke@example.com", password: $p}')" | jq -r .token)
-  for cloud in aws azure; do
+  for cloud in aws; do
     id=$(curl -fsS "https://$fqdn/v1/jobs" -H "Authorization: Bearer $token" \
       -H "Idempotency-Key: smoke-${s:0:12}-$cloud-$(date +%s)" \
       -d "{\"queue\":\"default\",\"type\":\"chaos.sleep\",\"payload\":{\"ms\":100},\"affinity\":\"$cloud\"}" | jq -r .id)

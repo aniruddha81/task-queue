@@ -1,10 +1,10 @@
-# Cloud lifecycle (Linux, macOS or WSL, signed in to the aws, az and gh CLIs; jq and curl):
+# Cloud lifecycle (Linux, macOS or WSL, signed in to the aws and gh CLIs; jq and curl):
 #   make bootstrap   once: the state bucket, the persistent stack, CI's GitHub variables
 #   make up          start a cloud phase: VMs, mesh and firewalls (the session stack)
 #   make infra       apply a change to a running session with no downtime (REPLACE="pg-a"
 #                    also replaces VMs): deploy/release/infra.sh
 #   make down        end it: destroy the session stack, then sweep
-#   make stop/start  nightly before go-live: stop AWS instances, deallocate Azure VMs
+#   make stop/start  stop or start the AWS instances
 #   make sweep       fail if anything billable is left outside the persistent stack
 # Local:
 #   make torture     the chaos test against local Compose (docs/results/)
@@ -15,7 +15,7 @@
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 STATE = tq-tfstate-$(shell aws sts get-caller-identity --query Account --output text)
-TF = ARM_SUBSCRIPTION_ID=$$(az account show --query id -o tsv) terraform -chdir=deploy/terraform
+TF = terraform -chdir=deploy/terraform
 P = $(TF)/persistent
 S = $(TF)/session
 
@@ -29,7 +29,7 @@ bootstrap:
 	  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 	$(P) init -input=false -backend-config=bucket=$(STATE)
 	$(P) apply
-	for v in aws_role_arn azure_client_id azure_tenant_id azure_subscription_id; do \
+	for v in aws_role_arn; do \
 	  gh variable set "$${v^^}" --body "$$($(P) output -raw $$v)"; done
 	@echo "Once, by hand: GitHub > Settings > Environments > cloud > deployment branches: release only."
 

@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # vms.sh stop|start|sweep
-#   stop   nightly before go-live: stop AWS instances, deallocate Azure VMs (a VM that is only
-#          stopped, not deallocated, still bills on Azure)
+#   stop   stop the AWS instances
 #   start  the next session: VMs converge to the current release at boot
 #   sweep  after make down: fail if anything billable is left outside the persistent stack
 set -euo pipefail
 regions=(ap-south-1 ap-south-2)
-rg=tq-session
 
 instances() { # instances <region> <states>
   aws ec2 describe-instances --region "$1" --filters Name=tag:stack,Values=session "Name=instance-state-name,Values=$2" \
@@ -19,8 +17,6 @@ stop)
     ids=$(instances "$r" pending,running)
     [ -z "$ids" ] || aws ec2 stop-instances --region "$r" --instance-ids $ids --output text >/dev/null
   done
-  ids=$(az vm list -g $rg --query '[].id' -o tsv)
-  [ -z "$ids" ] || az vm deallocate --ids $ids -o none
   echo stopped
   ;;
 start)
@@ -28,8 +24,6 @@ start)
     ids=$(instances "$r" stopped,stopping)
     [ -z "$ids" ] || aws ec2 start-instances --region "$r" --instance-ids $ids --output text >/dev/null
   done
-  ids=$(az vm list -g $rg --query '[].id' -o tsv)
-  [ -z "$ids" ] || az vm start --ids $ids -o none
   echo started
   ;;
 sweep)
@@ -47,8 +41,6 @@ sweep)
     report "$r snapshots" aws ec2 describe-snapshots --region "$r" --owner-ids self --query 'Snapshots[].SnapshotId' --output text
     report "$r VPCs" aws ec2 describe-vpcs --region "$r" --filters Name=tag:stack,Values=session --query 'Vpcs[].VpcId' --output text
   done
-  report "Azure $rg" az resource list -g $rg --query '[].name' -o tsv
-  report "Azure disks" az resource list --resource-type Microsoft.Compute/disks --query '[].name' -o tsv
   [ $left = 0 ] && echo "sweep: nothing left"
   exit $left
   ;;

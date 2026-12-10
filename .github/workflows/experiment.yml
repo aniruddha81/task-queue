@@ -1,4 +1,4 @@
-# Experiments against the running cloud that need a stable vantage point outside both clouds.
+# Experiments against the running cloud that need a stable vantage point outside AWS.
 # Started by hand, on release (only it may use the cloud environment):
 #   gh workflow run experiment.yml --ref release -f vm=svc-a               stop a VM under the probe
 #   gh workflow run experiment.yml --ref release -f scenario=stop-leader   act1.sh: a fault under
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       vm:
-        description: "stop-vm.sh: the VM to stop for 2 minutes (e.g. svc-a, svc-z)"
+        description: "stop-vm.sh: the VM to stop for 2 minutes (e.g. svc-a, work-a)"
         required: false
       scenario:
         description: "act1.sh: cut-clouds, stop-leader, stop-<vm>, pause-<vm>, watch, ..."
@@ -46,11 +46,6 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ap-south-1
-      - uses: azure/login@v3
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       - if: inputs.vm
         name: stop ${{ inputs.vm }} under the probe
         env:

@@ -96,7 +96,7 @@ resource "aws_security_group" "https" {
   name   = "tq-https"
   vpc_id = aws_vpc.this[0].id
   ingress {
-    description = "The public gateway, its Traffic Manager probes and Lets Encrypt validation"
+    description = "The public gateway and Lets Encrypt validation"
     protocol    = "tcp"
     from_port   = 443
     to_port     = 443
@@ -169,7 +169,9 @@ resource "aws_instance" "vm" {
   }
   tags = { Name = each.key }
   lifecycle {
-    ignore_changes = [ami] # a newer Ubuntu image must not replace running VMs
+    # A newer Ubuntu image must not replace running VMs. user_data runs only at first boot, so a
+    # change to it would only stop and start every VM at once; new VMs get the new one.
+    ignore_changes = [ami, user_data]
   }
 }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # infra.sh [vm...]: apply the session stack, handling each kind of change so the service stays
 # up (make infra; make infra REPLACE="pg-a" also replaces the VMs named). It runs on the admin
-# machine, signed in to the aws and az CLIs (with jq), so the release role never holds the
+# machine, signed in to the aws CLI (with jq), so the release role never holds the
 # rights to change infrastructure.
 #   no change                          nothing
 #   create, or update in place         terraform apply
@@ -15,15 +15,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . deploy/release/vmrun.sh
-export ARM_SUBSCRIPTION_ID
-ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 tf() { terraform -chdir=deploy/terraform/session "$@"; }
 
 addr() { # addr <vm>: its VM resource in the session stack
   case "$(vm "$1" cloud)/$(vm "$1" region)" in
   aws/ap-south-1) echo "module.mumbai.aws_instance.vm[\"$1\"]" ;;
   aws/ap-south-2) echo "module.hyderabad.aws_instance.vm[\"$1\"]" ;;
-  azure/*) echo "azurerm_linux_virtual_machine.vm[\"$1\"]" ;;
   *) echo "no VM named $1" >&2; return 1 ;;
   esac
 }
@@ -42,7 +39,7 @@ for name in "$@"; do args+=("-replace=$(addr "$name")"); done
 tf plan "${args[@]}"
 
 # Changes to VMs that exist: anything but a create (or nothing).
-vms='[(.resource_changes // [])[] | select(.type == "aws_instance" or .type == "azurerm_linux_virtual_machine")]'
+vms='[(.resource_changes // [])[] | select(.type == "aws_instance")]'
 plan=$(tf show -json tfplan)
 changed=$(jq -r "$vms | map(select(.change.actions != [\"create\"] and .change.actions != [\"no-op\"] and .change.actions != [\"read\"])) | .[].index" <<<"$plan")
 created=$(jq -r "$vms | map(select(.change.actions == [\"create\"])) | .[].index" <<<"$plan")

@@ -1,7 +1,7 @@
 #cloud-config
 # Bootstrap only. No release version and no secret lives here, so a new commit never
 # replaces a VM: at every boot tq-converge fetches this VM's files and brings it to the
-# release recorded in SSM (AWS) or Key Vault (Azure).
+# release recorded in SSM.
 package_update: true
 packages: [docker.io, docker-compose-v2, wireguard-tools, jq, curl]
 
@@ -12,7 +12,6 @@ write_files:
       CLOUD=${cloud}
       REPO=${repo}
       SSM_REGION=${ssm_region}
-      VAULT=${vault}
   - path: /usr/local/bin/tq-converge
     permissions: "0755"
     content: |
@@ -42,9 +41,7 @@ write_files:
 
 runcmd:
   - sysctl --system
-%{ if cloud == "aws" ~}
   - snap install aws-cli --classic
-%{ endif ~}
   - systemctl daemon-reload
   - systemctl enable tq-converge.service
   - systemctl start --no-block tq-converge.service

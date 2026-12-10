@@ -1,7 +1,7 @@
 # Session stack: applied at the start of each cloud phase (make up), destroyed by make down.
 # VMs come from the role map below; everything a VM needs (certificates, WireGuard config,
 # passwords, peer addresses) is rendered here into per-VM files that the VM fetches at boot
-# with its own identity: SSM Parameter Store on AWS, Key Vault on Azure. The VMs' boot
+# with its own identity from SSM Parameter Store. The VMs' boot
 # config (cloud-init) holds no version and no secret, so a new commit never replaces a VM.
 
 terraform {
@@ -15,7 +15,6 @@ terraform {
   }
   required_providers {
     aws       = { source = "hashicorp/aws", version = "~> 6.0" }
-    azurerm   = { source = "hashicorp/azurerm", version = "~> 4.0" }
     tls       = { source = "hashicorp/tls", version = "~> 4.0" }
     random    = { source = "hashicorp/random", version = "~> 3.6" }
     wireguard = { source = "OJFord/wireguard", version = "~> 0.4" }
@@ -31,19 +30,14 @@ variable "vms" {
     region = optional(string)
     size   = optional(string)
   }))
-  # Act 2: every stateless service in both clouds (week 12), so each has a twin to fail over
-  # to and to serve while it is deployed; Postgres in both clouds under Patroni, with etcd on
-  # three sites so failover needs a majority (week 13). Act 1 (week 11) had the gateway and
-  # jobs on svc-a only, auth on svc-z only and one database; see docs/results/act1-fragility.md.
+  # AWS only (Dec 2026): the Azure half (svc-z, work-z, pg-z) is gone with its credits. One
+  # gateway and one database, so no twin to fail over to; etcd runs on pg-a and the witness.
   default = {
     # Roles converge in this order: the gateway last, so its upstreams on the VM are already new.
     "svc-a"  = { cloud = "aws", mesh = 11, roles = ["auth", "jobs", "dispatch", "scheduler", "gateway"] }
     "work-a" = { cloud = "aws", mesh = 12, roles = ["worker"] }
     "pg-a"   = { cloud = "aws", mesh = 13, roles = ["etcd", "postgres"] }
     "ops-a"  = { cloud = "aws", mesh = 14, roles = ["ops"] }
-    "svc-z"  = { cloud = "azure", mesh = 21, roles = ["auth", "jobs", "dispatch", "scheduler", "gateway"] }
-    "work-z" = { cloud = "azure", mesh = 22, roles = ["worker"] }
-    "pg-z"   = { cloud = "azure", mesh = 23, roles = ["etcd", "postgres"] }
     "wit"    = { cloud = "aws", mesh = 31, region = "ap-south-2", size = "t4g.micro", roles = ["etcd"] } # the witness
   }
   validation {
@@ -52,8 +46,8 @@ variable "vms" {
     error_message = "Every role must run on at least one VM."
   }
   validation {
-    condition     = alltrue([for v in var.vms : contains(["aws", "azure"], v.cloud) && v.mesh > 2 && v.mesh < 255])
-    error_message = "cloud is aws or azure; mesh is 3-254 (10.99.0.2 is the admin laptop)."
+    condition     = alltrue([for v in var.vms : v.cloud == "aws" && v.mesh > 2 && v.mesh < 255])
+    error_message = "cloud is aws; mesh is 3-254 (10.99.0.2 is the admin laptop)."
   }
 }
 
@@ -74,12 +68,12 @@ variable "admin_wg_public_key" {
 }
 
 variable "admin_ssh_public_key" {
-  description = "SSH key for admin access over the mesh (port 22 is never public). Empty: none on AWS, a discarded one on Azure."
+  description = "SSH key for admin access over the mesh (port 22 is never public). Empty: none."
   default     = ""
 }
 
 variable "custom_domain" {
-  description = "A CNAME to the Traffic Manager name, served with its own Let's Encrypt certificate. Empty: none."
+  description = "The public name: a DNS-only A record (Cloudflare) to the gateway's Elastic IP, served with its own Let's Encrypt certificate."
   default     = "tq.aniruddha81.tech"
 }
 
@@ -98,14 +92,6 @@ provider "aws" {
   default_tags { tags = { project = "tq", stack = "session" } }
 }
 
-provider "azurerm" {
-  features {
-    key_vault {
-      purge_soft_deleted_secrets_on_destroy = true # the next make up reuses the names
-    }
-  }
-}
-
 data "aws_caller_identity" "me" {}
 
 data "terraform_remote_state" "persistent" {
@@ -121,8 +107,7 @@ locals {
   p = data.terraform_remote_state.persistent.outputs
 
   site = {
-    aws   = { region = "ap-south-1", size = "t4g.small" }           # free-plan eligible
-    azure = { region = "centralindia", size = "Standard_B2ats_v2" } # Bsv2 quota; plain B is too small
+    aws = { region = "ap-south-1", size = "t4g.small" } # free-plan eligible
   }
   vms = { for n, v in var.vms : n => {
     cloud   = v.cloud
@@ -134,8 +119,8 @@ locals {
   names = sort(keys(local.vms))
   roles = ["gateway", "auth", "jobs", "dispatch", "scheduler", "worker", "etcd", "postgres", "ops"]
 
-  public_ip  = merge(module.mumbai.public_ips, module.hyderabad.public_ips, { for n, ip in azurerm_public_ip.vm : n => ip.ip_address })
-  private_ip = merge(module.mumbai.private_ips, module.hyderabad.private_ips, { for n, nic in azurerm_network_interface.vm : n => nic.private_ip_address })
+  public_ip  = merge(module.mumbai.public_ips, module.hyderabad.public_ips)
+  private_ip = merge(module.mumbai.private_ips, module.hyderabad.private_ips)
 
   # Where WireGuard packets may come from: every VM, plus the admin laptop.
   wg_sources = concat([for n in local.names : "${local.public_ip[n]}/32"], var.admin_cidr == "" ? [] : [var.admin_cidr])
@@ -160,8 +145,8 @@ locals {
     contains(v.roles, "gateway") ? {
       AUTH_URL      = join(",", [for m in local.near[n].auth : "https://${m}:8083"]) # nearest first;
       JOBS_URL      = join(",", [for m in local.near[n].jobs : "https://${m}:8080"]) # the rest are its twins
-      PUBLIC_ORIGIN = join(",", [for d in compact([local.p.public_fqdn, var.custom_domain]) : "https://${d}"])
-      ACME_DOMAIN   = join(",", compact([local.p.public_fqdn, var.custom_domain]))
+      PUBLIC_ORIGIN = "https://${var.custom_domain}"
+      ACME_DOMAIN   = var.custom_domain
     } : {},
     contains(v.roles, "auth") ? {
       AUTH_DB_URL     = local.db_url.auth
@@ -250,7 +235,6 @@ locals {
     cloud      = v.cloud
     repo       = var.github_repo
     ssm_region = "ap-south-1"
-    vault      = local.p.key_vault_name
     converge   = file("${path.module}/tq-converge.sh")
   }) }
 
@@ -315,8 +299,8 @@ resource "tls_locally_signed_cert" "svc" {
   allowed_uses          = ["digital_signature", "key_encipherment", "server_auth", "client_auth"]
 }
 
-# AWS VMs read /tq/vm/<name>/* (one parameter per file); Azure VMs read one Key Vault
-# secret each (azure.tf). All parameters live in Mumbai, whatever region the VM is in.
+# VMs read /tq/vm/<name>/* (one parameter per file). All parameters live in Mumbai,
+# whatever region the VM is in.
 resource "aws_ssm_parameter" "file" {
   for_each = merge([for n, v in local.vms : { for f, c in local.files[n] : "${n}/${f}" => c } if v.cloud == "aws"]...)
   name     = "/tq/vm/${each.key}"
@@ -330,18 +314,15 @@ resource "aws_ssm_parameter" "topology" {
   name = "/tq/release/topology"
   type = "String"
   value = jsonencode({
-    fqdn  = local.p.public_fqdn
-    tm    = local.p.traffic_manager_profile_id # rollout.sh drains a gateway by disabling its endpoint
-    vault = local.p.key_vault_name
-    ops   = local.ops_vm
+    fqdn = var.custom_domain
+    ops  = local.ops_vm
     vms = [for n in local.order : {
       name   = n
       cloud  = local.vms[n].cloud
       region = local.vms[n].region
       stage  = local.rank[n] == 0 ? "data" : "app"
       roles  = local.vms[n].roles
-      id     = local.vms[n].cloud == "aws" ? local.instance_id[n] : n
-      rg     = local.p.session_resource_group
+      id     = local.instance_id[n]
     }]
   })
 }
@@ -355,7 +336,7 @@ resource "aws_ssm_parameter" "smoke_password" {
 # ---------- Outputs ----------
 
 output "public_url" {
-  value = "https://${local.p.public_fqdn}"
+  value = "https://${var.custom_domain}"
 }
 
 output "vms" {

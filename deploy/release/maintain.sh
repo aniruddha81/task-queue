@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # maintain.sh sweep|reboot: automatic maintenance, run by maintenance.yml.
-#   sweep   every VM answers, every gateway is online in Traffic Manager, Patroni has a leader
+#   sweep   every VM answers, the public name serves /readyz, Patroni has a leader
 #           with every replica streaming, and every etcd member is healthy. It changes nothing:
 #           it fails (and GitHub emails) when the service has lost a twin, which the public
-#           probe can't see while the other twin serves. AWS and Azure restart a VM whose host
+#           probe can't see while the other twin serves. AWS restarts a VM whose host
 #           fails; anything else needs a person (make infra REPLACE=<vm> replaces one).
 #   reboot  each VM whose OS updates need a reboot (/var/run/reboot-required) is rebooted on
 #           its own, through cycle: drained or handed over first, back in service before the
@@ -30,9 +30,8 @@ sweep)
   for name in $(jq -r '.vms[].name' <<<"$topo"); do
     run "$name" "docker info >/dev/null" >/dev/null 2>&1 || bad="$bad $name"
   done
-  for name in $(jq -r '.vms[] | select(.roles | index("gateway")) | .name' <<<"$topo"); do
-    [ -n "$(online " && name=='$name'")" ] || bad="$bad $name-in-DNS"
-  done
+  curl -fsS --max-time 10 "https://$fqdn/readyz" >/dev/null || bad="$bad https://$fqdn"
+
   pg_healthy || bad="$bad Patroni"
   etcd_healthy || bad="$bad etcd"
   [ -z "$bad" ] || { echo "::error::unhealthy:$bad"; exit 1; }

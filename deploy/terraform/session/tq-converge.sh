@@ -8,18 +8,10 @@ exec 9>/run/tq-converge.lock && flock 9 # boot and a rollout never converge at o
 . /etc/tq/vm.env
 umask 077
 
-if [ "$CLOUD" = aws ]; then
-  files=$(aws ssm get-parameters-by-path --region "$SSM_REGION" --path "/tq/vm/$VM_NAME/" \
-    --recursive --with-decryption --output json |
-    jq --arg p "/tq/vm/$VM_NAME/" '[.Parameters[] | {key: (.Name | ltrimstr($p)), value: .Value}] | from_entries')
-  current() { aws ssm get-parameter --region "$SSM_REGION" --name /tq/release/current --query Parameter.Value --output text; }
-else
-  token=$(curl -fsS -H Metadata:true \
-    "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://vault.azure.net" | jq -r .access_token)
-  kv() { curl -fsS -H "Authorization: Bearer $token" "https://$VAULT.vault.azure.net/secrets/$1?api-version=7.4" | jq -r .value; }
-  files=$(kv "vm-$VM_NAME")
-  current() { kv release-current; }
-fi
+files=$(aws ssm get-parameters-by-path --region "$SSM_REGION" --path "/tq/vm/$VM_NAME/" \
+  --recursive --with-decryption --output json |
+  jq --arg p "/tq/vm/$VM_NAME/" '[.Parameters[] | {key: (.Name | ltrimstr($p)), value: .Value}] | from_entries')
+current() { aws ssm get-parameter --region "$SSM_REGION" --name /tq/release/current --query Parameter.Value --output text; }
 [ "$(jq length <<<"$files")" -gt 0 ] || { echo "no files for $VM_NAME yet"; exit 1; }
 for f in $(jq -r 'keys[]' <<<"$files"); do
   mkdir -p "/etc/tq/$(dirname "$f")"

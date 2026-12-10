@@ -4,7 +4,7 @@
 # any one stateless VM fails no request beyond those in flight on it. Prints the stop and start
 # times and the probe's verdict, with each failed request.
 # Runs on a GitHub-hosted runner through experiment.yml (stable network, outside both clouds);
-# an admin machine signed in to the aws and az CLIs (with jq and Go) works too, if its network
+# an admin machine signed in to the aws CLI (with jq and Go) works too, if its network
 # is steady enough not to fail the probe itself.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -22,20 +22,12 @@ probe=$!
 sleep 60
 
 log "stop $name"
-if [ "$(vm "$name" cloud)" = aws ]; then
-  aws ec2 stop-instances --region "$(vm "$name" region)" --instance-ids "$id" --output text >/dev/null
-  aws ec2 wait instance-stopped --region "$(vm "$name" region)" --instance-ids "$id"
-else
-  az vm stop -g "$(vm "$name" rg)" -n "$id" -o none
-fi
+aws ec2 stop-instances --region "$(vm "$name" region)" --instance-ids "$id" --output text >/dev/null
+aws ec2 wait instance-stopped --region "$(vm "$name" region)" --instance-ids "$id"
 log "stopped; holding 2 minutes"
 sleep 120
 log "start $name"
-if [ "$(vm "$name" cloud)" = aws ]; then
-  aws ec2 start-instances --region "$(vm "$name" region)" --instance-ids "$id" --output text >/dev/null
-else
-  az vm start -g "$(vm "$name" rg)" -n "$id" -o none
-fi
+aws ec2 start-instances --region "$(vm "$name" region)" --instance-ids "$id" --output text >/dev/null
 log "started; the probe runs on until 8 minutes"
 rc=0
 wait "$probe" || rc=$?
